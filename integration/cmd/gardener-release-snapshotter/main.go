@@ -35,7 +35,7 @@ var (
 	gardenerArtifactsVersion     = flag.String("gardener-artifacts-version", "", "Gardener artifacts version for loading release config (required)")
 	bucket                       = flag.String("bucket", "gardener-ci-pipeline", "GCS bucket for uploading snapshots")
 	destDir                      = flag.String("dest-dir", "", "GCS destination directory prefix (required)")
-	virtualGardenProvider        = flag.String("virtual-garden-provider", "gke", "the provider type hosting the Virtual Garden ('gke' or 'gdc')")
+	virtualGardenProvider        = flag.String("virtual-garden-provider", "gdc", "the provider type hosting the Virtual Garden ('gke' or 'gdc')")
 )
 
 const (

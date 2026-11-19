@@ -42,9 +42,14 @@ type GDCConfig struct {
 	// This list is used to configure the availability zones for the Multi-Zone shoot cluster created by the pipeline.
 	Zones []string `yaml:"zones"`
 
-	// UserClusters is a list of GDC user clusters available for the pipeline.
-	// These userClusters must host Gardener landscapes whose Shoot clusters will be used to host the seed cluster created by the pipeline.
-	UserClusters []RuntimeClusterConfig `yaml:"userClusters"`
+	// VirtualGardenUserClusters is a list of GDC user clusters that host Virtual Garden
+	// clusters available for the pipeline. Supports one or multiple Virtual Garden
+	// runtime clusters in the pool.
+	VirtualGardenUserClusters []RuntimeClusterConfig `yaml:"virtualGardenUserClusters"`
+
+	// SoilPoolUserClusters is a list of GDC user clusters available as the Soil pool.
+	// These user clusters host Gardener landscapes whose Shoot clusters are used to host the seed cluster created by the pipeline.
+	SoilPoolUserClusters []RuntimeClusterConfig `yaml:"soilPoolUserClusters"`
 
 	// GlobalAPIURL is the URL of the GDC Global API.
 	// i.e
@@ -96,10 +101,6 @@ type GDCConfig struct {
 	// SecondaryProject is a secondary GDC project used to host VMs for
 	// validating cross-project access and connectivity.
 	SecondaryProject string `yaml:"secondaryProject"`
-
-	// UseUserClusterAsSeed configures using the GDC Standard User Cluster as the host
-	// for the Seed cluster instead of a remote Shoot.
-	UseUserClusterAsSeed bool `yaml:"useUserClusterAsSeed"`
 }
 
 // RuntimeClusterConfig holds the configuration of a single GKE cluster

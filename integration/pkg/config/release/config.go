@@ -18,13 +18,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	gardenv1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
 	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
 	"gopkg.in/yaml.v2"
-	corev1 "k8s.io/api/core/v1"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -32,12 +30,23 @@ import (
 	"github.com/gardener/gardener-gdc-ci/integration/pkg/gdcloud"
 )
 
+const (
+	// VirtualGardenProviderGDC hosts the Virtual Garden on a GDC user cluster from gdc.virtualGardenUserClusters.
+	VirtualGardenProviderGDC = "gdc"
+	// VirtualGardenProviderGKE hosts the Virtual Garden on a GKE cluster from gcp.gkeClusters.
+	VirtualGardenProviderGKE = "gke"
+	// DefaultVirtualGardenProvider is used when no Virtual Garden provider is configured.
+	DefaultVirtualGardenProvider = VirtualGardenProviderGDC
+)
+
 // LoadOptions contains configuration options for loading the release test config.
 type LoadOptions struct {
-	AllocateNewClusters   bool
-	VirtualGardenProvider string
-	OnlyGarden            bool
-	AllowMissingGarden    bool
+	AllocateNewClusters         bool
+	VirtualGardenProvider       string
+	OnlyGarden                  bool
+	AllowMissingGarden          bool
+	LocalGDCloudSessionFallback bool
+	SkipImagePullCredentials    bool
 }
 
 // Option is a function that configures LoadOptions.
@@ -50,7 +59,8 @@ func WithClusterAllocation() Option {
 	}
 }
 
-// WithVirtualGardenProvider returns an Option that configures the Virtual Garden provider.
+// WithVirtualGardenProvider returns an Option that configures the Virtual Garden provider
+// (VirtualGardenProviderGDC or VirtualGardenProviderGKE). An empty value selects DefaultVirtualGardenProvider.
 func WithVirtualGardenProvider(provider string) Option {
 	return func(o *LoadOptions) {
 		o.VirtualGardenProvider = provider
@@ -68,6 +78,22 @@ func WithOnlyGarden() Option {
 func WithAllowMissingGarden() Option {
 	return func(o *LoadOptions) {
 		o.AllowMissingGarden = true
+	}
+}
+
+// WithLocalGDCloudSessionFallback returns an Option that allows initializing gdcloud from the
+// developer's local gdcloud CLI session (~/.config/gdcloud) when service account credentials are not set.
+func WithLocalGDCloudSessionFallback() Option {
+	return func(o *LoadOptions) {
+		o.LocalGDCloudSessionFallback = true
+	}
+}
+
+// WithSkipImagePullCredentials returns an Option that skips loading Harbor imagePullSecret credentials
+// for suites (such as teardown) that do not deploy workloads.
+func WithSkipImagePullCredentials() Option {
+	return func(o *LoadOptions) {
+		o.SkipImagePullCredentials = true
 	}
 }
 
@@ -89,11 +115,23 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 		o(options)
 	}
 
+	provider, err := resolveVirtualGardenProvider(options.VirtualGardenProvider)
+	if err != nil {
+		return nil, err
+	}
+
 	ctx := context.WithValue(context.Background(), optionsKey{}, options)
 
 	pipelineCfg, err := loadPipelineConfig(releaseConfigurationFilePath)
 	if err != nil {
 		return nil, err
+	}
+
+	if provider == VirtualGardenProviderGDC && len(pipelineCfg.GDC.VirtualGardenUserClusters) == 0 {
+		return nil, fmt.Errorf("gdc.virtualGardenUserClusters must be configured when the Virtual Garden is hosted on GDC")
+	}
+	if !options.OnlyGarden && len(pipelineCfg.GDC.SoilPoolUserClusters) == 0 {
+		return nil, fmt.Errorf("gdc.soilPoolUserClusters must be configured")
 	}
 
 	gdcClient, err := prepareGDC(ctx, pipelineCfg)
@@ -108,8 +146,8 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 		gardenCandidate       *operatorv1alpha1.Garden
 		gardenNeedsAnnotation bool
 	)
-	if options.VirtualGardenProvider == "gdc" {
-		virtualGardenConfig, runtimeClient, runtimeClusterName, gardenCandidate, gardenNeedsAnnotation, err = findGardenClusterFromGDCUserClustersPool(ctx, pipelineCfg.GDC.UserClusters, gardenerArtifactsVersion, gdcClient)
+	if provider == VirtualGardenProviderGDC {
+		virtualGardenConfig, runtimeClient, runtimeClusterName, gardenCandidate, gardenNeedsAnnotation, err = findGardenClusterFromGDCUserClustersPool(ctx, pipelineCfg.GDC.VirtualGardenUserClusters, gardenerArtifactsVersion, gdcClient)
 	} else {
 		virtualGardenConfig, runtimeClient, runtimeClusterName, gardenCandidate, gardenNeedsAnnotation, err = findGardenClusterFromGKEClustersPool(ctx, pipelineCfg.GCP.GKEClusters, gardenerArtifactsVersion)
 	}
@@ -119,30 +157,15 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 
 	var seedConfig *config.SeedConfig
 	if !options.OnlyGarden {
-		if pipelineCfg.GDC.UseUserClusterAsSeed && options.VirtualGardenProvider == "gdc" {
-			podCIDR, svcCIDR := ResolveClusterCIDRs(ctx, runtimeClient)
-			seedConfig = &config.SeedConfig{
-				Name: "seed-" + GetCommitHashOrSanitize(gardenerArtifactsVersion),
-				HostCluster: &config.HostCluster{
-					UserClusterName:   runtimeClusterName,
-					UserClusterClient: runtimeClient,
-				},
-				Network: &config.NetworkConfiguration{
-					PodsCIDR:     podCIDR,
-					ServicesCIDR: svcCIDR,
-				},
-			}
-		} else {
-			var shootCandidate *gardencorev1beta1.Shoot
-			var shootGardenClient client.WithWatch
-			var shootNeedsAnnotation bool
-			seedConfig, shootCandidate, shootGardenClient, shootNeedsAnnotation, err = findShootClusterToHostSeed(ctx, pipelineCfg.GDC.UserClusters, gardenerArtifactsVersion, gdcClient)
-			if err != nil {
-				return nil, fmt.Errorf("failed to find matching seed cluster: %w", err)
-			} else if shootNeedsAnnotation {
-				if err := annotateResource(ctx, shootGardenClient, shootCandidate, "shoot", gardenerArtifactsVersion); err != nil {
-					return nil, err
-				}
+		var shootCandidate *gardencorev1beta1.Shoot
+		var shootGardenClient client.WithWatch
+		var shootNeedsAnnotation bool
+		seedConfig, shootCandidate, shootGardenClient, shootNeedsAnnotation, err = findShootClusterToHostSeed(ctx, pipelineCfg.GDC.SoilPoolUserClusters, gardenerArtifactsVersion, gdcClient)
+		if err != nil {
+			return nil, fmt.Errorf("failed to find matching seed cluster: %w", err)
+		} else if shootNeedsAnnotation {
+			if err := annotateResource(ctx, shootGardenClient, shootCandidate, "shoot", gardenerArtifactsVersion); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -168,9 +191,12 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 		managementClients[zone] = c
 	}
 
-	pullCredentials, err := config.AccessLatestSecret(ctx, "harbor-docker-config")
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch harbor docker config secret: %w", err)
+	var pullCredentials []byte
+	if !options.SkipImagePullCredentials {
+		pullCredentials, err = config.AccessLatestSecret(ctx, "harbor-docker-config")
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch harbor docker config secret: %w", err)
+		}
 	}
 
 	releaseTestConfig := &config.ReleaseTestConfig{
@@ -192,6 +218,19 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 	}
 
 	return releaseTestConfig, nil
+}
+
+// resolveVirtualGardenProvider validates the requested Virtual Garden provider and applies the default.
+// Unknown values are rejected instead of silently selecting a provider.
+func resolveVirtualGardenProvider(provider string) (string, error) {
+	switch provider {
+	case "":
+		return DefaultVirtualGardenProvider, nil
+	case VirtualGardenProviderGDC, VirtualGardenProviderGKE:
+		return provider, nil
+	default:
+		return "", fmt.Errorf("unsupported virtual garden provider %q (supported: %q, %q)", provider, VirtualGardenProviderGDC, VirtualGardenProviderGKE)
+	}
 }
 
 // loadPipelineConfig reads a YAML file from the given path and unmarshals it
@@ -225,70 +264,4 @@ func prepareGDC(ctx context.Context, pipelineCfg *pipelineConfig) (*gdcloud.Test
 		return nil, fmt.Errorf("failed to initialize gdcloud: %w", err)
 	}
 	return gdcClient, nil
-}
-
-func ResolveClusterCIDRs(ctx context.Context, runtimeClient client.Client) (string, string) {
-	podCIDR := "10.244.0.0/16" // fallback default
-	svcCIDR := "10.96.0.0/12"  // fallback default
-
-	if runtimeClient == nil {
-		return podCIDR, svcCIDR
-	}
-
-	// 1. Try to parse from kubeadm-config ConfigMap in kube-system
-	cm := &corev1.ConfigMap{}
-	if err := runtimeClient.Get(ctx, client.ObjectKey{Namespace: "kube-system", Name: "kubeadm-config"}, cm); err == nil {
-		if clusterConfiguration, ok := cm.Data["ClusterConfiguration"]; ok {
-			lines := strings.Split(clusterConfiguration, "\n")
-			for _, line := range lines {
-				if strings.Contains(line, "podSubnet:") {
-					parts := strings.Split(line, ":")
-					if len(parts) == 2 {
-						podCIDR = strings.TrimSpace(parts[1])
-					}
-				}
-				if strings.Contains(line, "serviceSubnet:") {
-					parts := strings.Split(line, ":")
-					if len(parts) == 2 {
-						svcCIDR = strings.TrimSpace(parts[1])
-					}
-				}
-			}
-			return podCIDR, svcCIDR
-		}
-	}
-
-	// 2. Fallback: try to read first Node's spec
-	nodeList := &corev1.NodeList{}
-	if err := runtimeClient.List(ctx, nodeList); err == nil && len(nodeList.Items) > 0 {
-		nodePodCIDR := nodeList.Items[0].Spec.PodCIDR
-		if nodePodCIDR == "" && len(nodeList.Items[0].Spec.PodCIDRs) > 0 {
-			nodePodCIDR = nodeList.Items[0].Spec.PodCIDRs[0]
-		}
-		if nodePodCIDR != "" {
-			podCIDR = DeriveParentCIDR(nodePodCIDR)
-		}
-	}
-
-	return podCIDR, svcCIDR
-}
-
-func DeriveParentCIDR(cidr string) string {
-	ipParts := strings.Split(cidr, "/")
-	if len(ipParts) != 2 {
-		return cidr
-	}
-	ip := ipParts[0]
-	mask := ipParts[1]
-	if mask != "24" {
-		return cidr
-	}
-	octets := strings.Split(ip, ".")
-	if len(octets) != 4 {
-		return cidr
-	}
-	var thirdOctet int
-	fmt.Sscanf(octets[2], "%d", &thirdOctet)
-	parentThirdOctet := thirdOctet & 0xF0
-	return fmt.Sprintf("%s.%s.%d.0/20", octets[0], octets[1], parentThirdOctet)
 }

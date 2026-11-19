@@ -35,7 +35,7 @@ var (
 	gardenerArtifactsVersion        = flag.String("gardener-artifacts-version", "", "The version string for Gardener artifacts")
 	releaseConfigurationFilePath    = flag.String("release-configuration-file-path", "", "the path to the release configuration file")
 	continuousConfigurationFilePath = flag.String("continuous-configuration-file-path", "", "the path to the continuous configuration file")
-	virtualGardenProvider           = flag.String("virtual-garden-provider", "gke", "the provider type hosting the Virtual Garden ('gke' or 'gdc')")
+	virtualGardenProvider           = flag.String("virtual-garden-provider", "gdc", "the provider type hosting the Virtual Garden ('gke' or 'gdc')")
 )
 
 const (
@@ -63,12 +63,7 @@ func TestShootEtcdBackup(t *testing.T) {
 
 	// Connect to Seed cluster
 	var seedWatchClient client.WithWatch
-	if releaseConfigData.GDC != nil && releaseConfigData.GDC.UseUserClusterAsSeed {
-		if releaseConfigData.RuntimeClusterClient == nil {
-			t.Fatal("RuntimeClusterClient is nil on GDC user cluster seed")
-		}
-		seedWatchClient = releaseConfigData.RuntimeClusterClient
-	} else if releaseConfigData.Seed != nil && releaseConfigData.Seed.HostCluster != nil && releaseConfigData.Seed.HostCluster.Shoot != nil {
+	if releaseConfigData.Seed != nil && releaseConfigData.Seed.HostCluster != nil && releaseConfigData.Seed.HostCluster.Shoot != nil {
 		remoteShootCluster := releaseConfigData.Seed.HostCluster.Shoot
 		shootKey := client.ObjectKey{Name: remoteShootCluster.Name, Namespace: remoteShootCluster.Namespace}
 		shootClients, err := gardener.NewShootClient(ctx, remoteShootCluster.VirtualGarden.Client, shootKey)
