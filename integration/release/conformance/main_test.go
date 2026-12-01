@@ -83,6 +83,7 @@ var (
 	gardenerArtifactsVersion        = flag.String("gardener-artifacts-version", "", "The version string for Gardener artifacts")
 	releaseConfigurationFilePath    = flag.String("release-configuration-file-path", "", "the path to the release configuration file")
 	continuousConfigurationFilePath = flag.String("continuous-configuration-file-path", "", "the path to the continuous configuration file")
+	virtualGardenProvider           = flag.String("virtual-garden-provider", "gdc", "the provider type hosting the Virtual Garden ('gke' or 'gdc')")
 )
 
 // sanitizePathSegment replaces characters unsuitable for GCS paths with hyphens.
@@ -95,9 +96,10 @@ func TestShootConformance(t *testing.T) {
 	t.Logf("TestShootConformance started.")
 
 	releasePipelineCfg, err := loader.LoadConfig(loader.LoadConfigOptions{
-		ReleaseConfigPath:    *releaseConfigurationFilePath,
-		ContinuousConfigPath: *continuousConfigurationFilePath,
-		GardenerVersion:      *gardenerArtifactsVersion,
+		ReleaseConfigPath:     *releaseConfigurationFilePath,
+		ContinuousConfigPath:  *continuousConfigurationFilePath,
+		GardenerVersion:       *gardenerArtifactsVersion,
+		VirtualGardenProvider: *virtualGardenProvider,
 	})
 	if err != nil {
 		t.Fatalf("failed to load configuration: %v", err)
